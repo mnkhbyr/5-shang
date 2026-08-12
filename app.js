@@ -1,5 +1,5 @@
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-//   APP – HSK 5 学习平台 (Clickable Saved Words with Jump)
+//   APP – HSK 5 学习平台 (FIXED: Fill-in-the-blank answer matching)
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 const { useState, useEffect, useMemo, useRef } = React;
@@ -36,10 +36,20 @@ function getStudyTime() {
 }
 function setStudyTime(v) { localStorage.setItem('hsk5_studytime', String(v)); }
 
+// ----- volume helpers -----
+function getLessonVolume(lessonId) {
+    const num = parseInt(lessonId.replace('L', ''));
+    return num <= 18 ? 'upper' : 'lower';
+}
+
 // ----- main app -----
 function App() {
     const [dark, setDark] = useState(() => localStorage.getItem('hsk5_dark') === 'true');
-    const [currentLessonId, setCurrentLessonId] = useState(() => localStorage.getItem('hsk5_current') || 'L01');
+    const [currentLessonId, setCurrentLessonId] = useState(() => {
+        const saved = localStorage.getItem('hsk5_current');
+        if (saved && RAW_LESSONS.some(l => l.id === saved)) return saved;
+        return 'L01';
+    });
     const [step, setStep] = useState(() => {
         const saved = localStorage.getItem('hsk5_step');
         return saved ? parseInt(saved) : 0;
@@ -48,6 +58,12 @@ function App() {
     const [studyTime, setStudyTimeState] = useState(getStudyTime);
     const [timerStart, setTimerStart] = useState(Date.now());
     const [progressVersion, setProgressVersion] = useState(0);
+
+    const [volume, setVolume] = useState(() => {
+        const saved = localStorage.getItem('hsk5_volume');
+        if (saved === 'upper' || saved === 'lower') return saved;
+        return getLessonVolume(currentLessonId);
+    });
 
     const refreshProgress = () => setProgressVersion(v => v + 1);
 
@@ -77,15 +93,32 @@ function App() {
         localStorage.setItem('hsk5_step', String(step));
     }, [step]);
 
+    useEffect(() => {
+        localStorage.setItem('hsk5_volume', volume);
+    }, [volume]);
+
+    const lessonsForVolume = useMemo(() => {
+        return RAW_LESSONS.filter(l => getLessonVolume(l.id) === volume);
+    }, [volume]);
+
+    useEffect(() => {
+        if (!lessonsForVolume.some(l => l.id === currentLessonId)) {
+            if (lessonsForVolume.length > 0) {
+                setCurrentLessonId(lessonsForVolume[0].id);
+                setStep(0);
+            }
+        }
+    }, [volume, lessonsForVolume, currentLessonId]);
+
     const lesson = useMemo(() => {
-        return RAW_LESSONS.find(l => l.id === currentLessonId) || RAW_LESSONS[0];
-    }, [currentLessonId]);
+        return RAW_LESSONS.find(l => l.id === currentLessonId) || lessonsForVolume[0] || RAW_LESSONS[0];
+    }, [currentLessonId, lessonsForVolume]);
 
     const progress = useMemo(() => {
         return getProgress(lesson.id);
     }, [lesson.id, progressVersion]);
 
-    const allLessons = RAW_LESSONS;
+    const allLessons = lessonsForVolume;
 
     const totalVocab = lesson.vocab.length;
     const learnedVocab = progress.vocab ? progress.vocab.length : 0;
@@ -146,6 +179,11 @@ function App() {
         setStep(0);
     }
 
+    function switchVolume(newVolume) {
+        if (newVolume === volume) return;
+        setVolume(newVolume);
+    }
+
     const steps = ['📖 阅读', '📚 词汇', '📝 笔记', '✏️ 练习', '🏁 完成'];
 
     const idx = allLessons.findIndex(l => l.id === lesson.id);
@@ -159,12 +197,28 @@ function App() {
                     <h1>HSK 5 学习平台</h1>
                     <span className="badge">上册</span>
                 </div>
-                <div className="header-stats">
-                    <span>🔥 {streak} 天</span>
-                    <span>⏱ {Math.floor(studyTime / 60)}m</span>
-                    <button onClick={() => setDark(!dark)} className="theme-toggle">
-                        {dark ? '☀️' : '🌙'}
-                    </button>
+                <div className="flex items-center gap-3">
+                    <div className="volume-switcher">
+                        <button
+                            className={`volume-btn ${volume === 'upper' ? 'active' : ''}`}
+                            onClick={() => switchVolume('upper')}
+                        >
+                            上册
+                        </button>
+                        <button
+                            className={`volume-btn ${volume === 'lower' ? 'active' : ''}`}
+                            onClick={() => switchVolume('lower')}
+                        >
+                            下册
+                        </button>
+                    </div>
+                    <div className="header-stats">
+                        <span>🔥 {streak} 天</span>
+                        <span>⏱ {Math.floor(studyTime / 60)}m</span>
+                        <button onClick={() => setDark(!dark)} className="theme-toggle">
+                            {dark ? '☀️' : '🌙'}
+                        </button>
+                    </div>
                 </div>
             </header>
 
@@ -194,7 +248,7 @@ function App() {
                 <span className="progress-label">{overallPct}%</span>
             </div>
 
-            {/* Steps - clickable */}
+            {/* Steps */}
             <div className="steps-row">
                 {steps.map((s, i) => (
                     <div
@@ -283,7 +337,6 @@ function VocabularyViewer({ lesson, progress, setProgress }) {
     const [showSaved, setShowSaved] = useState(false);
     const [highlightWord, setHighlightWord] = useState(null);
 
-    // Refs for scrolling to vocabulary cards
     const cardRefs = useRef({});
 
     const toggleFlip = (idx) => setFlipped({ ...flipped, [idx]: !flipped[idx] });
@@ -305,6 +358,14 @@ function VocabularyViewer({ lesson, progress, setProgress }) {
     const isLearned = (word) => (progress.vocab || []).includes(word);
     const isFav = (word) => favorites.includes(word);
 
+    const learnedWords = (progress.vocab || [])
+        .filter(word => lesson.vocab.some(v => v.chinese === word));
+
+    const favoriteWords = favorites
+        .filter(word => lesson.vocab.some(v => v.chinese === word));
+
+    const allSavedWords = [...new Set([...learnedWords, ...favoriteWords])];
+
     const filtered = lesson.vocab.filter(v => {
         const match = v.chinese.includes(search) || v.pinyin.includes(search) ||
             v.english.toLowerCase().includes(search.toLowerCase());
@@ -314,30 +375,18 @@ function VocabularyViewer({ lesson, progress, setProgress }) {
 
     const posOptions = [...new Set(lesson.vocab.map(v => v.pos))];
 
-    // Get lists of learned and favorite words (for the saved words section)
-    const learnedWords = (progress.vocab || []).filter(word => lesson.vocab.some(v => v.chinese === word));
-    const favoriteWords = favorites.filter(word => lesson.vocab.some(v => v.chinese === word));
-
-    // Jump to a word: scroll to it, flip the card, and highlight it
     const jumpToWord = (word) => {
-        // Find the index of the word in the lesson
         const idx = lesson.vocab.findIndex(v => v.chinese === word);
         if (idx === -1) return;
 
-        // Flip the card to show the back
         setFlipped({ ...flipped, [idx]: true });
-
-        // Set highlight
         setHighlightWord(word);
         setTimeout(() => setHighlightWord(null), 3000);
 
-        // Scroll to the card
         const card = cardRefs.current[idx];
         if (card) {
             card.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
-
-        // Clear search filter so the word is visible
         setSearch('');
         setFilterPos('all');
     };
@@ -372,55 +421,56 @@ function VocabularyViewer({ lesson, progress, setProgress }) {
                     className={`text-sm ${showSaved ? 'text-purple-600 dark:text-purple-300' : 'text-purple-500 hover:text-purple-600 dark:text-purple-400'}`}
                     style={{ background: 'none', border: 'none', cursor: 'pointer', fontFamily: 'inherit' }}
                 >
-                    {showSaved ? '📂 隐藏已存词汇' : '📂 显示已存词汇'}
+                    {showSaved ? '📂 隐藏已存词汇' : `📂 已存词汇 (${allSavedWords.length})`}
                 </button>
             </div>
 
-            {/* Saved words section - appears below the search bar */}
             {showSaved && (
                 <div className="saved-words-section mb-4 p-4 bg-gray-50 dark:bg-gray-800/50 rounded-xl border border-gray-200 dark:border-gray-700">
                     <div className="text-sm font-semibold mb-2 text-gray-700 dark:text-gray-300">
-                        📂 已存词汇 — 点击跳转到卡片
+                        📂 已存词汇 ({allSavedWords.length} 个) — 点击跳转到卡片
                     </div>
-                    <div className="flex flex-wrap gap-4">
-                        <div>
-                            <span className="text-xs text-muted">✅ 已学 ({learnedWords.length})：</span>
-                            {learnedWords.length > 0 ? (
-                                learnedWords.map((word, i) => (
-                                    <span
-                                        key={i}
-                                        onClick={() => jumpToWord(word)}
-                                        className="saved-word-tag learned-tag"
-                                    >
-                                        {word}
-                                    </span>
-                                ))
-                            ) : (
-                                <span className="text-xs text-muted">无</span>
+                    {allSavedWords.length === 0 ? (
+                        <div className="text-sm text-muted py-2">
+                            💡 还没有已存词汇。点击卡片上的「标记已学」或「⭐」来保存词汇！
+                        </div>
+                    ) : (
+                        <div className="flex flex-wrap gap-4">
+                            {learnedWords.length > 0 && (
+                                <div>
+                                    <span className="text-xs text-muted">✅ 已学 ({learnedWords.length})：</span>
+                                    {learnedWords.map((word, i) => (
+                                        <span
+                                            key={i}
+                                            onClick={() => jumpToWord(word)}
+                                            className="saved-word-tag learned-tag"
+                                        >
+                                            {word}
+                                        </span>
+                                    ))}
+                                </div>
+                            )}
+                            {favoriteWords.length > 0 && (
+                                <div>
+                                    <span className="text-xs text-muted">⭐ 收藏 ({favoriteWords.length})：</span>
+                                    {favoriteWords.map((word, i) => (
+                                        <span
+                                            key={i}
+                                            onClick={() => jumpToWord(word)}
+                                            className="saved-word-tag fav-tag"
+                                        >
+                                            {word}
+                                        </span>
+                                    ))}
+                                </div>
                             )}
                         </div>
-                        <div>
-                            <span className="text-xs text-muted">⭐ 收藏 ({favoriteWords.length})：</span>
-                            {favoriteWords.length > 0 ? (
-                                favoriteWords.map((word, i) => (
-                                    <span
-                                        key={i}
-                                        onClick={() => jumpToWord(word)}
-                                        className="saved-word-tag fav-tag"
-                                    >
-                                        {word}
-                                    </span>
-                                ))
-                            ) : (
-                                <span className="text-xs text-muted">无</span>
-                            )}
-                        </div>
-                    </div>
+                    )}
                     <div className="text-xs text-muted mt-2">💡 点击任意已存词汇 → 自动跳转到该卡片并翻转显示释义</div>
                 </div>
             )}
 
-            {/* Vocabulary grid */}
+            <div className="text-xs text-muted mb-2">📚 所有词汇 ({filtered.length}/{lesson.vocab.length})</div>
             <div className="vocab-grid">
                 {filtered.map((v) => {
                     const realIdx = lesson.vocab.indexOf(v);
@@ -435,7 +485,6 @@ function VocabularyViewer({ lesson, progress, setProgress }) {
                             ref={el => cardRefs.current[realIdx] = el}
                             className={`flip-card ${isFlipped ? 'flipped' : ''} ${isHighlighted ? 'highlight-pulse' : ''}`}
                             onClick={() => toggleFlip(realIdx)}
-                            style={{ transition: 'all 0.2s' }}
                         >
                             <div className="flip-card-inner">
                                 <div className="flip-card-front">
@@ -475,7 +524,6 @@ function VocabularyViewer({ lesson, progress, setProgress }) {
             {filtered.length === 0 && (
                 <div className="text-center text-muted py-8">没有找到匹配的词汇</div>
             )}
-
             <div className="mt-3 text-sm text-muted text-center">
                 已学 {progress.vocab?.length || 0} / {lesson.vocab.length} 个词汇
             </div>
@@ -509,6 +557,9 @@ function NotesViewer({ lesson }) {
     );
 }
 
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+//   ExerciseViewer – FIXED: supports both Chinese and English separators
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 function ExerciseViewer({ lesson, progress, setProgress }) {
     const [answers, setAnswers] = useState({});
     const [submitted, setSubmitted] = useState({});
@@ -546,40 +597,80 @@ function ExerciseViewer({ lesson, progress, setProgress }) {
         }
     };
 
+    // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    // FIXED: Supports Chinese comma (，), English comma (,),
+    // semicolon (； or ;), and any whitespace.
+    // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     const isCorrect = (exIdx, itemIdx, type) => {
         const ex = lesson.exercises[exIdx];
         const key = `${type}-${exIdx}-${itemIdx}`;
         if (!submitted[key]) return null;
+
         if (type === 'choice') {
             const item = ex.items[itemIdx];
             return answers[key] === item.answer;
-        } else {
-            const item = ex.items[itemIdx];
-            const ans = answers[key] || '';
-            const expected = item.answer.split(',').map(s => s.trim());
-            return expected.some(e => ans.trim() === e);
         }
+
+        if (type === 'fill') {
+            const item = ex.items[itemIdx];
+            const rawAnswer = answers[key] || '';
+
+            // Split user answer by common separators: Chinese comma, English comma, semicolon, etc.
+            const userParts = rawAnswer
+                .split(/[,，、;；\s]+/)
+                .map(s => s.trim())
+                .filter(s => s.length > 0);
+
+            // Split expected answer similarly
+            const expectedParts = item.answer
+                .split(/[,，、;；\s]+/)
+                .map(s => s.trim())
+                .filter(s => s.length > 0);
+
+            // Both must have the same number of parts
+            if (userParts.length !== expectedParts.length) return false;
+
+            // Sort both and compare element by element
+            const sortedUser = [...userParts].sort();
+            const sortedExpected = [...expectedParts].sort();
+            return sortedUser.every((val, i) => val === sortedExpected[i]);
+        }
+
+        return null;
     };
 
+    const getFeedback = (exIdx, itemIdx, type) => {
+        const correct = isCorrect(exIdx, itemIdx, type);
+        if (correct === null) return null;
+        return correct ? '✅ 正确！' : '❌ 再想想……';
+    };
+
+    // Compute score
     useEffect(() => {
         let correct = 0, total = 0;
         lesson.exercises.forEach((ex, exIdx) => {
             ex.items.forEach((item, idx) => {
                 const key = `${ex.type}-${exIdx}-${idx}`;
-                total++;
                 if (submitted[key]) {
+                    total++;
                     if (ex.type === 'choice') {
                         if (answers[key] === item.answer) correct++;
-                    } else {
-                        const ans = answers[key] || '';
-                        const expected = item.answer.split(',').map(s => s.trim());
-                        if (expected.some(e => ans.trim() === e)) correct++;
+                    } else if (ex.type === 'fill') {
+                        const raw = answers[key] || '';
+                        const userParts = raw.split(/[,，、;；\s]+/).map(s => s.trim()).filter(s => s.length > 0);
+                        const expectedParts = item.answer.split(/[,，、;；\s]+/).map(s => s.trim()).filter(s => s.length > 0);
+                        const sortedUser = [...userParts].sort();
+                        const sortedExpected = [...expectedParts].sort();
+                        if (sortedUser.length === sortedExpected.length &&
+                            sortedUser.every((v, i) => v === sortedExpected[i])) {
+                            correct++;
+                        }
                     }
                 }
             });
         });
         setScore(total > 0 ? Math.round((correct / total) * 100) : null);
-    }, [submitted, answers]);
+    }, [submitted, answers, lesson.exercises]);
 
     return (
         <div className="space-y-4">
@@ -650,8 +741,8 @@ function ExerciseViewer({ lesson, progress, setProgress }) {
                                 const key = `fill-${exIdx}-${idx}`;
                                 const val = answers[key] || '';
                                 const sub = submitted[key];
-                                const expected = item.answer.split(',').map(s => s.trim());
-                                const correct = sub && expected.some(e => val.trim() === e);
+                                const correct = isCorrect(exIdx, idx, 'fill');
+
                                 return (
                                     <div key={idx} className="border-b border-gray-100 dark:border-gray-800 pb-3 last:border-0">
                                         <div className="text-sm">{item.blank}</div>
@@ -663,7 +754,7 @@ function ExerciseViewer({ lesson, progress, setProgress }) {
                                                 disabled={sub}
                                                 className="search-input"
                                                 style={{ flex: '1 1 140px', minWidth: 100 }}
-                                                placeholder="填写答案"
+                                                placeholder="填写答案（多个答案用逗号分隔）"
                                             />
                                             {!sub && (
                                                 <button
